@@ -20,6 +20,7 @@ def show_toast(title: str, message: str, open_target: Optional[str] = None, is_e
         pass
 
     root = tk.Tk()
+    root.withdraw()
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     bg = "#20232B"
@@ -69,5 +70,7 @@ def show_toast(title: str, message: str, open_target: Optional[str] = None, is_e
         ).pack(side="right")
 
     inner.bind("<Button-1>", lambda e: root.destroy())
+    root.update_idletasks()
+    root.deiconify()
     root.after(duration_ms, root.destroy)
     root.mainloop()

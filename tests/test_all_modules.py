@@ -151,10 +151,22 @@ def run_all_tests():
         cfg = load_config()
         reg_cnt = apply_context_menus(cfg)
         assert reg_cnt >= 10 and is_registered()
-        # 校验确实写入了 PDF 二级菜单
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\SystemFileAssociations\.pdf\shell\HajimiContextKit") as k:
+        # 校验单菜单合并规则：图片/PDF 菜单内置体检子项、*\shell 使用 AppliesTo 排除专属后缀、桌面不重复注册 DesktopBackground
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\SystemFileAssociations\.pdf\shell\HajimiContextKit_PDF") as k:
             val, _ = winreg.QueryValueEx(k, "SubCommands")
             assert val == ""
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\SystemFileAssociations\.png\shell\HajimiContextKit_Image\shell\90_inspect") as k:
+            flags, _ = winreg.QueryValueEx(k, "CommandFlags")
+            assert flags == 0x20
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\*\shell\HajimiContextKit_Inspect") as k:
+            val, _ = winreg.QueryValueEx(k, "SubCommands")
+            applies, _ = winreg.QueryValueEx(k, "AppliesTo")
+            assert val == "" and 'NOT System.FileExtension:=".png"' in applies and 'NOT System.FileExtension:=".pdf"' in applies
+        try:
+            winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\DesktopBackground\shell\HajimiContextKit_Desk")
+            raise AssertionError("不应该再单独注册 DesktopBackground，否则桌面会出现两个菜单")
+        except FileNotFoundError:
+            pass
         rem_cnt = uninstall_context_menus()
         assert rem_cnt == reg_cnt and not is_registered()
         print(f"[PASS] HKCU 免管理员二级菜单注册 ({reg_cnt} 处) 与零残留卸载 ({rem_cnt} 处)")

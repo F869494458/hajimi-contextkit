@@ -18,10 +18,19 @@ from PIL import Image, ImageDraw
 from contextkit.config import get_app_data_dir, get_project_root, get_pythonw_executable
 
 ROOT_KEY_NAME = "HajimiContextKit"
+KEY_PDF = "HajimiContextKit_PDF"
+KEY_IMAGE = "HajimiContextKit_Image"
+KEY_VIDEO = "HajimiContextKit_Video"
+KEY_INSPECT = "HajimiContextKit_Inspect"
+KEY_DIR = "HajimiContextKit_Dir"
+KEY_BG = "HajimiContextKit_Bg"
+KEY_DESK = "HajimiContextKit_Desk"
+ALL_KEY_NAMES = (ROOT_KEY_NAME, KEY_PDF, KEY_IMAGE, KEY_VIDEO, KEY_INSPECT, KEY_DIR, KEY_BG, KEY_DESK)
+
 MANIFEST_PATH = os.path.join(get_app_data_dir(), "installed_keys.json")
 
-IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp"]
-VIDEO_EXTS = [".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"]
+IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".jfif", ".tif", ".tiff"]
+VIDEO_EXTS = [".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".m4v"]
 
 
 def ensure_app_icon(force: bool = False) -> str:
@@ -151,20 +160,23 @@ def _delete_tree_hkcu(subkey_path: str) -> None:
 
 def _write_cascading_menu(
     base_shell_path: str,
+    key_name: str,
     menu_title: str,
     icon_path: str,
-    items: List[Tuple[str, str, str]],
+    items: List[Tuple],
     recorded_roots: List[str],
+    applies_to: str = "",
 ) -> None:
     r"""
-    写入一个标准 Windows Explorer 二级折叠菜单：
-      HKCU\<base_shell_path>\HajimiContextKit  (MUIVerb, SubCommands="", Icon)
-        \shell\<item_id>                       (MUIVerb)
-          \command                             ((Default) = cmd)
+    写入一个标准 Windows Explorer 二级折叠菜单（使用各类型独立 key_name 彻底避免与 *\shell 同名覆盖冲突）：
+      HKCU\<base_shell_path>\<key_name>  (MUIVerb, SubCommands="", Icon, 可选 AppliesTo)
+        \shell\<item_id>                 (MUIVerb, 可选 CommandFlags=0x20 上方分隔线)
+          \command                       ((Default) = cmd)
+    items 元素格式：(item_id, label, cmd_str) 或 (item_id, label, cmd_str, separator_before: bool)
     """
     if not items:
         return
-    root_path = f"{base_shell_path}\\{ROOT_KEY_NAME}"
+    root_path = f"{base_shell_path}\\{key_name}"
     recorded_roots.append(root_path)
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, root_path) as rk:
@@ -172,17 +184,24 @@ def _write_cascading_menu(
         winreg.SetValueEx(rk, "SubCommands", 0, winreg.REG_SZ, "")
         if icon_path:
             winreg.SetValueEx(rk, "Icon", 0, winreg.REG_SZ, icon_path)
+        if applies_to:
+            winreg.SetValueEx(rk, "AppliesTo", 0, winreg.REG_SZ, applies_to)
 
-    for item_id, label, cmd_str in items:
+    for entry in items:
+        item_id, label, cmd_str = entry[0], entry[1], entry[2]
+        sep_before = bool(entry[3]) if len(entry) >= 4 else False
         item_path = f"{root_path}\\shell\\{item_id}"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, item_path) as ik:
             winreg.SetValueEx(ik, "MUIVerb", 0, winreg.REG_SZ, label)
+            if sep_before:
+                # ECF_SEPARATORBEFORE (0x20)：在此子项上方画一条优雅分隔线
+                winreg.SetValueEx(ik, "CommandFlags", 0, winreg.REG_DWORD, 0x20)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{item_path}\\command") as ck:
             winreg.SetValueEx(ck, "", 0, winreg.REG_SZ, cmd_str)
 
 
 def uninstall_context_menus() -> int:
-    """彻底清理全部由哈基米右键箱注册的 HKCU 右键项，返回清理数量。"""
+    """彻底清理全部由哈基米右键箱注册的 HKCU 右键项（兼容 v1.0.0 旧键名），返回清理数量。"""
     targets = set()
     if os.path.isfile(MANIFEST_PATH):
         try:
@@ -193,18 +212,19 @@ def uninstall_context_menus() -> int:
         except Exception:
             pass
 
-    # 兜底扫描所有已知路径，确保即便清单丢失也能 100% 清理干净
     known_bases = [
         r"Software\Classes\*\shell",
         r"Software\Classes\Directory\shell",
         r"Software\Classes\Directory\Background\shell",
         r"Software\Classes\DesktopBackground\shell",
         r"Software\Classes\SystemFileAssociations\.pdf\shell",
+        r"Software\Classes\SystemFileAssociations\image\shell",
     ]
     for ext in IMAGE_EXTS + VIDEO_EXTS:
         known_bases.append(rf"Software\Classes\SystemFileAssociations\{ext}\shell")
     for b in known_bases:
-        targets.add(f"{b}\\{ROOT_KEY_NAME}")
+        for kn in ALL_KEY_NAMES:
+            targets.add(f"{b}\\{kn}")
 
     removed = 0
     for path in sorted(targets):
@@ -226,101 +246,110 @@ def uninstall_context_menus() -> int:
 
 
 def apply_context_menus(cfg: Dict) -> int:
-    """根据用户自选模块配置重新生成 HKCU 右键二级折叠菜单，返回注册的宿主数。"""
+    r"""
+    根据用户自选模块配置重新生成 HKCU 右键二级折叠菜单，返回注册的宿主数。
+    统一保证任意位置（图片/PDF/视频/其他文件/文件夹/桌面空白处）永远只显示 1 个「哈基米右键箱 ▶」：
+      - 若勾选了文件体检，自动并入 PDF/图片/视频 菜单底部（带分隔线），同时对 *\shell 用 AppliesTo
+        排除已挂载专属菜单的后缀，彻底告别“两个菜单”重复观感；
+      - 桌面空白处本身继承 Directory\Background，仅注册 Directory\Background，避免桌面出现双菜单。
+    """
     uninstall_context_menus()
 
     mods = cfg.get("modules", {})
     menu_title = cfg.get("menu_name") or "哈基米右键箱"
     icon_path = ensure_app_icon()
     recorded: List[str] = []
+    specialized_exts: List[str] = []
+    inspect_on = bool(mods.get("inspect"))
 
-    # 1. PDF 文件专属菜单
+    # 1. PDF 文件专属菜单（并入文件体检，单菜单收纳）
     if mods.get("pdf"):
-        pdf_items = [
+        pdf_items: List[Tuple] = [
             ("01_pdf_merge", "合并选中的 PDF", _build_command("pdf_merge")),
             ("02_pdf_split", "按页拆分 PDF", _build_command("pdf_split")),
             ("03_pdf_to_png", "PDF 高清转 PNG 图片", _build_command("pdf_to_png")),
         ]
+        if inspect_on:
+            pdf_items.append(("90_inspect", "数字签名核验与哈希体检", _build_command("inspect"), True))
         _write_cascading_menu(
             r"Software\Classes\SystemFileAssociations\.pdf\shell",
-            f"{menu_title} · PDF", icon_path, pdf_items, recorded
+            KEY_PDF, menu_title, icon_path, pdf_items, recorded
         )
+        specialized_exts.append(".pdf")
 
-    # 2. 图片文件专属菜单（若同时勾了 PDF，自动把“多图合成 PDF”一并放进图片菜单）
+    # 2. 图片文件专属菜单（压缩/格式转换/去EXIF/合PDF + 文件体检，单菜单收纳）
     if mods.get("image") or mods.get("pdf"):
-        img_items = []
+        img_items: List[Tuple] = []
         if mods.get("image"):
             img_items.extend([
                 ("01_img_compress", "图片一键压缩瘦身", _build_command("img_compress")),
-                ("02_img_to_webp", "转换为 WebP（极小体积）", _build_command("img_to_webp")),
-                ("03_img_to_jpg", "转换为 JPG", _build_command("img_to_jpg")),
-                ("04_img_to_png", "转换为 PNG", _build_command("img_to_png")),
+                ("02_img_to_webp", "格式转换 → WebP（极小体积）", _build_command("img_to_webp")),
+                ("03_img_to_jpg", "格式转换 → JPG", _build_command("img_to_jpg")),
+                ("04_img_to_png", "格式转换 → PNG", _build_command("img_to_png")),
                 ("05_img_strip_exif", "清除 EXIF 拍照与定位隐私", _build_command("img_strip_exif")),
             ])
         if mods.get("pdf"):
             img_items.append(("06_img_to_pdf", "选中图片合并为 PDF", _build_command("img_to_pdf")))
+        if inspect_on:
+            img_items.append(("90_inspect", "数字签名核验与哈希体检", _build_command("inspect"), True))
         for ext in IMAGE_EXTS:
             _write_cascading_menu(
                 rf"Software\Classes\SystemFileAssociations\{ext}\shell",
-                f"{menu_title} · 图片", icon_path, img_items, recorded
+                KEY_IMAGE, menu_title, icon_path, img_items, recorded
             )
+            specialized_exts.append(ext)
 
-    # 3. 视频文件专属菜单（仅用户勾选视频模块时才注册）
+    # 3. 视频文件专属菜单（瘦身/抽音频/转GIF + 文件体检，单菜单收纳）
     if mods.get("video"):
-        vid_items = [
+        vid_items: List[Tuple] = [
             ("01_vid_compress", "视频一键瘦身（适配微信/QQ）", _build_command("vid_compress")),
             ("02_vid_mp3", "提取纯音频 MP3", _build_command("vid_mp3")),
-            ("03_vid_gif", "转换为高质量轻量 GIF", _build_command("vid_gif")),
+            ("03_vid_gif", "转换为轻量 GIF（长边自适应）", _build_command("vid_gif")),
         ]
+        if inspect_on:
+            vid_items.append(("90_inspect", "数字签名核验与哈希体检", _build_command("inspect"), True))
         for ext in VIDEO_EXTS:
             _write_cascading_menu(
                 rf"Software\Classes\SystemFileAssociations\{ext}\shell",
-                f"{menu_title} · 视频", icon_path, vid_items, recorded
+                KEY_VIDEO, menu_title, icon_path, vid_items, recorded
             )
+            specialized_exts.append(ext)
 
-    # 4. 通用文件体检（任意文件右键查看数字签名 & SHA-256）
-    if mods.get("inspect"):
-        inspect_items = [
+    # 4. 其余所有文件（.exe/.zip/.docx/.txt 等）的通用文件体检，通过 AppliesTo 精准排除已注册专属菜单的扩展名
+    if inspect_on:
+        inspect_items: List[Tuple] = [
             ("01_inspect", "数字签名核验与哈希体检", _build_command("inspect")),
         ]
+        applies_to = " AND ".join(f'NOT System.FileExtension:="{ext}"' for ext in specialized_exts)
         _write_cascading_menu(
             r"Software\Classes\*\shell",
-            menu_title, icon_path, inspect_items, recorded
+            KEY_INSPECT, menu_title, icon_path, inspect_items, recorded,
+            applies_to=applies_to,
         )
 
     # 5. 文件夹右键（智能归类 + 一键撤销）
     if mods.get("folder"):
-        dir_items = [
+        dir_items: List[Tuple] = [
             ("01_folder_organize", "一键按类型智能归类", _build_command("folder_organize")),
             ("02_folder_undo", "撤销上次智能归类（原样恢复）", _build_command("folder_undo")),
         ]
         _write_cascading_menu(
             r"Software\Classes\Directory\shell",
-            menu_title, icon_path, dir_items, recorded
+            KEY_DIR, menu_title, icon_path, dir_items, recorded
         )
 
-    # 6. 文件夹空白处右键（截图 / 智能归类 / 打开配置面板）
-    bg_items = []
+    # 6. 文件夹与桌面空白处右键（Windows 桌面天然继承 Directory\Background，无需再写 DesktopBackground，杜绝桌面双菜单）
+    bg_items: List[Tuple] = []
     if mods.get("screenshot"):
         bg_items.append(("01_screenshot", "区域截图（打码 / 贴图置顶）", _build_command("screenshot", "")))
     if mods.get("folder"):
         bg_items.append(("02_folder_organize", "一键整理当前文件夹", _build_command("folder_organize", "%V")))
         bg_items.append(("03_folder_undo", "撤销上次整理", _build_command("folder_undo", "%V")))
-    bg_items.append(("99_open_gui", "打开哈基米右键箱主控台", _build_command("open_gui", "")))
+    bg_items.append(("99_open_gui", "打开哈基米右键箱主控台", _build_command("open_gui", ""), True))
 
     _write_cascading_menu(
         r"Software\Classes\Directory\Background\shell",
-        menu_title, icon_path, bg_items, recorded
-    )
-
-    # 7. 桌面空白处右键（区域截图 + 打开主控台）
-    desk_items = []
-    if mods.get("screenshot"):
-        desk_items.append(("01_screenshot", "区域截图（打码 / 贴图置顶）", _build_command("screenshot", "")))
-    desk_items.append(("99_open_gui", "打开哈基米右键箱主控台", _build_command("open_gui", "")))
-    _write_cascading_menu(
-        r"Software\Classes\DesktopBackground\shell",
-        menu_title, icon_path, desk_items, recorded
+        KEY_BG, menu_title, icon_path, bg_items, recorded
     )
 
     with open(MANIFEST_PATH, "w", encoding="utf-8") as f:

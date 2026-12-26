@@ -50,6 +50,8 @@ def launch_gui():
 
     cfg = load_config()
     root = tk.Tk()
+    # 先隐身完成布局、图标加载与居中坐标计算，避免左上角闪现默认 200x200 空白小窗
+    root.withdraw()
     root.title(f"{__app_name__} · {__app_en__} v{__version__}")
     try:
         from PIL import Image, ImageTk
@@ -412,11 +414,25 @@ def launch_gui():
         ("单 PDF 按页拆分", lambda: run_bg("pdf_split", lambda: pick_pdfs(True), "PDF 拆分"), "#EFF6FF", "#1D4ED8"),
         ("图片一键压瘦", lambda: run_bg("img_compress", pick_imgs, "图片压缩"), "#ECFDF5", "#047857"),
         ("图片去 EXIF 隐私", lambda: run_bg("img_strip_exif", pick_imgs, "清除 EXIF"), "#ECFDF5", "#047857"),
+        ("图片转 WebP", lambda: run_bg("img_to_webp", pick_imgs, "图片转 WebP"), "#ECFDF5", "#047857"),
+        ("图片转 PNG / JPG", lambda: _pick_img_fmt_and_run(), "#ECFDF5", "#047857"),
         ("视频瘦身发微信", lambda: run_bg("vid_compress", pick_vids, "视频瘦身"), "#F5F3FF", "#6D28D9"),
-        ("视频抽音频 MP3", lambda: run_bg("vid_mp3", pick_vids, "提取音频"), "#F5F3FF", "#6D28D9"),
+        ("视频转轻量 GIF", lambda: run_bg("vid_gif", pick_vids, "视频转 GIF"), "#F5F3FF", "#6D28D9"),
         ("文件夹智能归类", lambda: run_bg("folder_organize", pick_dir, "文件夹整理"), "#FFFBEB", "#B45309"),
         ("撤销上次归类", lambda: run_bg("folder_undo", pick_dir, "撤销归类"), "#FFFBEB", "#B45309"),
     ]
+
+    def _pick_img_fmt_and_run():
+        ans = messagebox.askyesnocancel(
+            "选择目标图片格式",
+            "点击「是」转换为 PNG 格式\n点击「否」转换为 JPG 格式\n点击「取消」返回"
+        )
+        if ans is None:
+            return
+        if ans:
+            run_bg("img_to_png", pick_imgs, "图片转 PNG")
+        else:
+            run_bg("img_to_jpg", pick_imgs, "图片转 JPG")
 
     for idx, (label, cmd, bg_c, fg_c) in enumerate(quick_items):
         r, c = divmod(idx, 2)
@@ -444,5 +460,7 @@ def launch_gui():
     final_h = min(req_h, int(sh * 0.88))
     root.geometry(f"{final_w}x{final_h}+{(sw - final_w) // 2}+{(sh - final_h) // 2}")
     root.minsize(min(960, final_w), min(580, final_h))
+    root.deiconify()
+    root.lift()
 
     root.mainloop()
